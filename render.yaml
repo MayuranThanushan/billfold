@@ -1,0 +1,28 @@
+# Render Blueprint: in Render choose New > Blueprint and pick this repository.
+# Free plans are for trying it out. Render deletes free databases after a
+# limited time, so choose a paid database plan before keeping real records.
+services:
+  - type: web
+    name: billing-invoice
+    runtime: node
+    plan: free
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "22"
+      - key: TRUST_PROXY
+        value: "1"
+      - key: ALLOW_SIGNUP
+        value: "true"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: billing-invoice-db
+          property: connectionString
+databases:
+  - name: billing-invoice-db
+    plan: free
+    ipAllowList: []

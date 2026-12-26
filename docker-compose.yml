@@ -1,0 +1,26 @@
+# Runs the app and its database on your own server or shop computer:
+#   DB_PASSWORD=choose-a-long-password docker compose up -d --build
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    ports: ["4000:4000"]
+    environment:
+      DATABASE_URL: postgres://billing:${DB_PASSWORD:?Set DB_PASSWORD}@db:5432/billing
+      ALLOW_SIGNUP: ${ALLOW_SIGNUP:-true}
+    depends_on:
+      db: { condition: service_healthy }
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: billing
+      POSTGRES_DB: billing
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
+    volumes: ["db:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U billing"]
+      interval: 3s
+      retries: 20
+volumes:
+  db:
