@@ -19,13 +19,23 @@ export async function salesReport(q, companyId, { from, to }) {
 
   const [summary] = await q(
     `SELECT count(*) AS count, coalesce(sum(total), 0) AS sales, coalesce(sum(tax), 0) AS tax,
-            coalesce(sum(discount), 0) AS discount, coalesce(sum(total - paid), 0) AS due
+            coalesce(sum(discount), 0) AS discount, coalesce(sum(total - returned - paid), 0) AS due
        FROM invoices i WHERE ${invoices}`,
     params,
   );
   const [margin] = await q(
     `SELECT coalesce(sum(t.revenue - t.cost * t.qty), 0) AS profit
        FROM invoice_items t JOIN invoices i ON i.id = t.invoice_id WHERE ${invoices}`,
+    params,
+  );
+  // Returns count on the day they happen, not the day of the original sale.
+  const [back] = await q(
+    `SELECT coalesce(sum(r.value), 0) AS value, coalesce(sum(r.value - r.revenue), 0) AS tax,
+            coalesce(sum(r.revenue), 0) AS revenue,
+            coalesce(sum((SELECT sum(t.cost * x.qty) FROM return_items x JOIN invoice_items t ON t.id = x.item_id
+                           WHERE x.return_id = r.id)) FILTER (WHERE r.restocked), 0) AS cost
+       FROM returns r JOIN invoices i ON i.id = r.invoice_id
+      WHERE r.company_id = $1 AND i.currency = $2 AND ${within('r.created_at')}`,
     params,
   );
   const byDay = await q(
@@ -58,5 +68,16 @@ export async function salesReport(q, companyId, { from, to }) {
     const day = new Date(Date.parse(from) + n * DAY).toISOString().slice(0, 10);
     return found.get(day) || { day, sales: 0, count: 0 };
   });
-  return { currency, summary: { ...summary, ...margin }, daily, products, methods, stock };
+  const totals = {
+    count: summary.count,
+    gross: summary.sales,
+    returns: back.value,
+    sales: summary.sales - back.value,
+    tax: summary.tax - back.tax,
+    discount: summary.discount,
+    // Goods that could not go back on the shelf stay a cost.
+    profit: margin.profit - back.revenue + back.cost,
+    due: summary.due,
+  };
+  return { currency, summary: totals, daily, products, methods, stock };
 }

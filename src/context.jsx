@@ -1,12 +1,11 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Modal } from './components/ui.jsx';
 import { api, setSignedOutHandler } from './lib/api.js';
-import { money, readableAccent } from './lib/format.js';
+import { inkOn, money } from './lib/format.js';
 import { newId } from './lib/id.js';
 
 const Context = createContext(null);
 export const useApp = () => useContext(Context);
-const PAPER = '#fbf8ee';
 
 export function AppProvider({ children }) {
   const [session, setSession] = useState(undefined); // undefined = loading, null = signed out
@@ -52,10 +51,8 @@ export function AppProvider({ children }) {
   useEffect(() => {
     const root = document.documentElement.style;
     if (!accent) return;
-    const { fill, on, text } = readableAccent(accent, PAPER);
-    root.setProperty('--accent', fill);
-    root.setProperty('--on-accent', on);
-    root.setProperty('--accent-text', text);
+    root.setProperty('--accent', accent);
+    root.setProperty('--on-accent', inkOn(accent));
   }, [accent]);
 
   const value = useMemo(() => {
@@ -67,6 +64,7 @@ export function AppProvider({ children }) {
       company,
       settings: company?.settings,
       isOwner: session?.user.role === 'owner',
+      format,
       money: (v) => money(v, format),
       products,
       customers,

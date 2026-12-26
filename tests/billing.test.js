@@ -22,6 +22,15 @@ describe('sales', () => {
     expect(a.body.id).toBe(b.body.id);
     expect(await stockOf(owner, id)).toBe(8);
   });
+  test('a saved bill that was edited before a retry is not silently dropped', async () => {
+    const id = await addProduct(owner);
+    const sale = saleOf(id);
+    await owner.post('/invoices', sale);
+    const items = [{ ...sale.items[0], qty: 3 }];
+    const res = await owner.post('/invoices', { ...sale, items, expectedTotal: 354 });
+    expect(res.status).toBe(409);
+    expect(res.body.error).toMatch(/already saved as INV-00001/);
+  });
   test('simultaneous sales cannot oversell or share a number', async () => {
     const id = await addProduct(owner, { stock: 5 });
     const results = await Promise.all([1, 2, 3, 4].map(() => owner.post('/invoices', saleOf(id))));

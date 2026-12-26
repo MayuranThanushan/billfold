@@ -103,3 +103,26 @@ export function useAction(onError) {
   };
   return [run, busy];
 }
+
+// Shelf-label pricing: a big whole number with raised cents. Screen readers get
+// the ordinary formatted amount.
+export function Price({ value, format, className = '' }) {
+  const parts = new Intl.NumberFormat(format.locale, {
+    style: 'currency',
+    currency: format.currency,
+    currencyDisplay: 'narrowSymbol',
+    minimumFractionDigits: format.decimals,
+    maximumFractionDigits: format.decimals,
+  }).formatToParts(value);
+  return (
+    <span className={`price ${className}`}>
+      <span className="sr">{parts.map((p) => p.value).join('')}</span>
+      <span aria-hidden="true">
+        {parts.map((p, i) => {
+          if (p.type === 'decimal' || (p.type === 'literal' && !p.value.trim())) return null;
+          return p.type === 'fraction' || p.type === 'currency' ? <sup key={i}>{p.value}</sup> : p.value;
+        })}
+      </span>
+    </span>
+  );
+}

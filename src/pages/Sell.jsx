@@ -4,7 +4,7 @@ import { computeTotals, round } from '../../shared/totals.js';
 import CameraScanner from '../components/CameraScanner.jsx';
 import CustomerForm from '../components/CustomerForm.jsx';
 import ProductForm from '../components/ProductForm.jsx';
-import { Empty, Field, Modal, NumberInput, useAction } from '../components/ui.jsx';
+import { Empty, Field, Modal, NumberInput, Price, useAction } from '../components/ui.jsx';
 import { useApp } from '../context.jsx';
 import { api } from '../lib/api.js';
 import { dateTime, number } from '../lib/format.js';
@@ -19,6 +19,9 @@ const newBill = () => ({
   shipping: 0,
   note: '',
 });
+
+// Enough to browse; past this, searching is quicker than scrolling.
+const MAX_TILES = 60;
 
 function useStored(key, initial) {
   const [value, setValue] = useState(() => {
@@ -39,11 +42,14 @@ function useStored(key, initial) {
 }
 
 export default function Sell() {
-  const { user, company, settings, isOwner, products, customers, money, fail, notify, refreshProducts, refreshCustomers, load } = useApp();
+  const { user, company, settings, format, isOwner, products, customers, money, fail, notify, refreshProducts, refreshCustomers, load } = useApp();
   const [bill, setBill] = useStored(`billfold:bill:${user.id}`, newBill);
   const [held, setHeld] = useStored(`billfold:held:${user.id}`, () => []);
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
+  const [category, setCategory] = useState('');
+  const [editing, setEditing] = useState(null);
+  const [showExtras, setShowExtras] = useState(() => bill.discount.value > 0 || bill.shipping > 0 || Boolean(bill.note));
   const [dialog, setDialog] = useState(null);
   const [unknown, setUnknown] = useState('');
   const [done, setDone] = useState(null);
@@ -93,11 +99,15 @@ export default function Sell() {
   };
 
   const needle = query.trim().toLowerCase();
-  const matches = needle
-    ? products
-        .filter((p) => [p.name, p.sku, p.barcode, p.category].some((v) => v?.toLowerCase().includes(needle)))
-        .slice(0, 8)
-    : [];
+  const categories = useMemo(() => [...new Set(products.map((p) => p.category).filter(Boolean))].sort(), [products]);
+  const found = products.filter(
+    (p) =>
+      (needle || !category || p.category === category) &&
+      (!needle || [p.name, p.sku, p.barcode, p.category].some((v) => v?.toLowerCase().includes(needle))),
+  );
+  const tiles = found.slice(0, MAX_TILES);
+  const matches = needle ? tiles : [];
+  const inBill = new Map(lines.filter((l) => l.productId).map((l) => [l.productId, l.qty]));
 
   const findCode = (code) => products.find((p) => p.barcode === code) ?? products.find((p) => p.sku?.toLowerCase() === code.toLowerCase());
   const enterCode = (raw) => {
@@ -179,41 +189,28 @@ export default function Sell() {
   };
 
   const customer = customers.find((c) => c.id === bill.customerId);
-  const byCategory = products.slice(0, 24);
+  const itemCount = `${lines.length} ${lines.length === 1 ? 'item' : 'items'}`;
 
   return (
     <div className="sell">
-      <section className="bill sheet">
-        <div className="scan">
-          <div className="joined">
-            <input
-              ref={scan}
-              autoFocus
-              value={query}
-              onChange={(e) => { setQuery(e.target.value); setActive(0); setUnknown(''); }}
-              onKeyDown={onScanKey}
-              placeholder="Scan a barcode, or type a name or SKU"
-              aria-label="Scan or search for a product"
-              role="combobox"
-              aria-expanded={matches.length > 0}
-              aria-controls="matches"
-              aria-activedescendant={matches[active] ? `match-${matches[active].id}` : undefined}
-              autoComplete="off"
-              spellCheck={false}
-            />
-            <button onClick={() => setDialog('camera')}>Camera</button>
-          </div>
-          {matches.length > 0 && (
-            <ul id="matches" className="matches" role="listbox" aria-label="Matching products">
-              {matches.map((p, i) => (
-                <li key={p.id} id={`match-${p.id}`} role="option" aria-selected={i === active} onMouseEnter={() => setActive(i)} onClick={() => { add(p); scan.current?.focus(); }}>
-                  <span>{p.name}<small>{p.sku || p.barcode}</small></span>
-                  <span className={p.trackStock && p.stock <= p.lowStock ? 'low' : 'muted'}>{p.trackStock ? `${number(p.stock, settings.locale)} ${p.unit}` : ''}</span>
-                  <span className="num">{money(p.price)}</span>
-                </li>
-              ))}
-            </ul>
-          )}
+      <section className="shelf" aria-label="Products">
+        <div className="joined scan">
+          <input
+            ref={scan}
+            autoFocus
+            value={query}
+            onChange={(e) => { setQuery(e.target.value); setActive(0); setUnknown(''); }}
+            onKeyDown={onScanKey}
+            placeholder="Scan or search"
+            aria-label="Scan or search for a product"
+            role="combobox"
+            aria-expanded={matches.length > 0}
+            aria-controls="tiles"
+            aria-activedescendant={matches[active] ? `tile-${matches[active].id}` : undefined}
+            autoComplete="off"
+            spellCheck={false}
+          />
+          <button onClick={() => setDialog('camera')}>Use camera</button>
         </div>
         {unknown && (
           <div className="notice" role="alert">
@@ -222,100 +219,133 @@ export default function Sell() {
             {canChangePrices && <button onClick={() => setDialog('oneoff')}>Bill once</button>}
           </div>
         )}
-
-        {lines.length === 0 ? (
-          <Empty title="No items on this bill">
-            {products.length ? (
-              <>
-                <p>Scan an item, or pick one below.</p>
-                <div className="picks">
-                  {byCategory.map((p) => (
-                    <button key={p.id} onClick={() => add(p)}><span>{p.name}</span><span className="num">{money(p.price)}</span></button>
-                  ))}
-                </div>
-              </>
-            ) : isOwner ? (
+        {categories.length > 0 && (
+          <div className="filterbar" role="group" aria-label="Category">
+            {['', ...categories].map((c) => (
+              <button key={c} className={category === c && !needle ? 'on' : ''} aria-pressed={category === c && !needle} onClick={() => { setCategory(c); setQuery(''); }}>{c || 'Everything'}</button>
+            ))}
+          </div>
+        )}
+        {products.length === 0 ? (
+          <Empty title="No products yet">
+            {isOwner ? (
               <>
                 <p>Add your products first, then sell them here.</p>
                 <button className="primary" onClick={() => setDialog('product')}>Add a product</button>
               </>
             ) : <p>An owner needs to add products first.</p>}
           </Empty>
+        ) : tiles.length === 0 ? (
+          <Empty title="Nothing matches"><p>Try part of the name, the SKU or the barcode.</p></Empty>
         ) : (
-          <div className="scroll">
-            <table className="ledger bill-lines">
-              <thead><tr><th>Item</th><th className="num">Qty</th><th className="num">Price</th><th className="num">Disc. %</th><th className="num">Amount</th><th><span className="sr">Remove</span></th></tr></thead>
-              <tbody>
-                {lines.map((l, i) => (
-                  <tr key={l.key}>
-                    <td>
-                      {l.name}
-                      {l.missing && <small className="low">No longer in stock records. Remove it to continue.</small>}
-                      {l.short && <small className="low">Only {number(l.stock, settings.locale)} {l.unit} left</small>}
-                    </td>
-                    <td className="num">
-                      <span className="stepper">
-                        <button onClick={() => (l.qty > 1 ? patchLine(l.key, { qty: round(l.qty - 1, 3) }) : removeLine(l.key))} aria-label={`One less ${l.name}`}>−</button>
-                        <NumberInput value={l.qty} onChange={(qty) => patchLine(l.key, { qty })} aria-label={`Quantity of ${l.name}`} />
-                        <button onClick={() => patchLine(l.key, { qty: round(l.qty + 1, 3) })} aria-label={`One more ${l.name}`}>+</button>
-                      </span>
-                    </td>
-                    <td className="num">
-                      {canChangePrices ? <NumberInput className="cell" value={l.unitPrice} onChange={(unitPrice) => patchLine(l.key, { unitPrice, priceChanged: true })} aria-label={`Price of ${l.name}`} /> : money(l.unitPrice)}
-                    </td>
-                    <td className="num">
-                      {canChangePrices ? <NumberInput className="cell short" max={100} value={l.discountPct} onChange={(v) => patchLine(l.key, { discountPct: Math.min(v, 100) })} aria-label={`Discount on ${l.name}, percent`} /> : l.discountPct}
-                    </td>
-                    <td className="num strong">{money(totals.lines[i].total)}</td>
-                    <td><button className="icon" onClick={() => removeLine(l.key)} aria-label={`Remove ${l.name}`}>×</button></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <>
+            <div className="tiles" id="tiles" role="listbox" aria-label="Products">
+              {tiles.map((p, i) => (
+                <button
+                  key={p.id}
+                  id={`tile-${p.id}`}
+                  role="option"
+                  aria-selected={Boolean(needle) && i === active}
+                  className={p.trackStock && p.stock <= 0 && !settings.allowNegativeStock ? 'tile out' : 'tile'}
+                  onClick={() => add(p)}
+                >
+                  <span className="tile-name">{p.name}</span>
+                  {inBill.has(p.id) && <span className="tile-count">{number(inBill.get(p.id), settings.locale)}<span className="sr"> on this bill</span></span>}
+                  <Price value={p.price} format={format} />
+                  <span className={p.trackStock && p.stock <= p.lowStock ? 'tile-stock low' : 'tile-stock'}>
+                    {!p.trackStock ? p.unit : p.stock <= 0 ? 'Out of stock' : `${number(p.stock, settings.locale)} ${p.unit}`}
+                  </span>
+                </button>
+              ))}
+            </div>
+            {found.length > tiles.length && <p className="muted">Showing {tiles.length} of {found.length}. Search to find the rest.</p>}
+          </>
         )}
-        <div className="bill-tools">
-          {canChangePrices && <button onClick={() => { setUnknown(''); setDialog('oneoff'); }}>Add one-off item</button>}
-          <button onClick={hold} disabled={!lines.length}>Hold bill</button>
-          {held.length > 0 && <button onClick={() => setDialog('held')}>On hold ({held.length})</button>}
-          <button onClick={() => setBill(newBill())} disabled={!lines.length}>Clear</button>
-        </div>
       </section>
 
-      <aside className="sheet summary">
-        <Field label="Customer">
-          <select value={customer ? bill.customerId : ''} onChange={(e) => patch({ customerId: e.target.value })}>
-            <option value="">Walk-in customer</option>
-            {customers.map((c) => <option key={c.id} value={c.id}>{c.name}{c.phone && `, ${c.phone}`}</option>)}
-          </select>
-        </Field>
-        <button className="link" onClick={() => setDialog('customer')}>New customer</button>
-        {canChangePrices && (
-          <div className="field">
-            <label className="label" htmlFor="discount">Discount on bill</label>
-            <div className="joined">
-              <NumberInput id="discount" value={bill.discount.value} onChange={(value) => patch({ discount: { ...bill.discount, value: bill.discount.type === 'percent' ? Math.min(value, 100) : value } })} />
-              <select aria-label="Discount type" value={bill.discount.type} onChange={(e) => patch({ discount: { type: e.target.value, value: 0 } })}>
-                <option value="percent">%</option>
-                <option value="amount">{settings.currency}</option>
-              </select>
-            </div>
-          </div>
-        )}
-        <Field label="Shipping"><NumberInput value={bill.shipping} onChange={(shipping) => patch({ shipping })} /></Field>
-        <Field label="Note on invoice"><input value={bill.note} maxLength={500} onChange={(e) => patch({ note: e.target.value })} /></Field>
-
-        <dl className="sums">
-          <div><dt>Subtotal</dt><dd>{money(totals.subtotal)}</dd></div>
-          {totals.discount > 0 && <div><dt>Discount</dt><dd>−{money(totals.discount)}</dd></div>}
-          {totals.taxLines.map((t) => (
-            <div key={t.rate}><dt>{settings.taxInclusive && 'Includes '}{settings.taxLabel} {t.rate}%</dt><dd>{money(t.tax)}</dd></div>
+      <section className="bill" id="bill" aria-label="Bill">
+        <div className="bill-head">
+          <h2>{lines.length ? itemCount : 'New bill'}</h2>
+          {held.length > 0 && <button onClick={() => setDialog('held')}>On hold ({held.length})</button>}
+          <button onClick={hold} disabled={!lines.length}>Hold</button>
+          <button onClick={() => setBill(newBill())} disabled={!lines.length}>Clear</button>
+        </div>
+        <ul className="lines">
+          {lines.map((l, i) => (
+            <li key={l.key}>
+              <div className="line-name">
+                {l.name}
+                {l.missing && <small className="low">No longer in stock records. Remove it to continue.</small>}
+                {l.short && <small className="low">Only {number(l.stock, settings.locale)} {l.unit} left</small>}
+              </div>
+              <b className="num">{money(totals.lines[i].total)}</b>
+              <button className="link line-price" aria-expanded={editing === l.key} aria-label={`Edit ${l.name}`} onClick={() => setEditing(editing === l.key ? null : l.key)}>
+                {money(l.unitPrice)}{l.discountPct > 0 && `, ${l.discountPct}% off`}
+              </button>
+              <span className="stepper">
+                <button onClick={() => (l.qty > 1 ? patchLine(l.key, { qty: round(l.qty - 1, 3) }) : removeLine(l.key))} aria-label={`One less ${l.name}`}>−</button>
+                <NumberInput value={l.qty} onChange={(qty) => patchLine(l.key, { qty })} aria-label={`Quantity of ${l.name}`} />
+                <button onClick={() => patchLine(l.key, { qty: round(l.qty + 1, 3) })} aria-label={`One more ${l.name}`}>+</button>
+              </span>
+              {editing === l.key && (
+                <div className="line-edit">
+                  {canChangePrices && (
+                    <>
+                      <Field label="Price each"><NumberInput value={l.unitPrice} onChange={(unitPrice) => patchLine(l.key, { unitPrice, priceChanged: true })} /></Field>
+                      <Field label="Discount %"><NumberInput max={100} value={l.discountPct} onChange={(v) => patchLine(l.key, { discountPct: Math.min(v, 100) })} /></Field>
+                    </>
+                  )}
+                  <button className="danger-text" onClick={() => removeLine(l.key)}>Remove</button>
+                </div>
+              )}
+            </li>
           ))}
-          {totals.shipping > 0 && <div><dt>Shipping</dt><dd>{money(totals.shipping)}</dd></div>}
-          <div className="grand"><dt>Total</dt><dd>{money(totals.total)}</dd></div>
-        </dl>
-        <button className="primary big" disabled={!canPay} onClick={() => setDialog('pay')}>Take payment <kbd>F9</kbd></button>
-      </aside>
+          {!lines.length && <li className="lines-empty">Scan an item or tap a product to start.</li>}
+        </ul>
+        {canChangePrices && <button className="link one-off" onClick={() => { setUnknown(''); setDialog('oneoff'); }}>Add one-off item</button>}
+
+        <div className="bill-foot">
+          <div className="joined">
+            <select aria-label="Customer" value={customer ? bill.customerId : ''} onChange={(e) => patch({ customerId: e.target.value })}>
+              <option value="">Walk-in customer</option>
+              {customers.map((c) => <option key={c.id} value={c.id}>{c.name}{c.phone && `, ${c.phone}`}</option>)}
+            </select>
+            <button onClick={() => setDialog('customer')}>New customer</button>
+          </div>
+          <details open={showExtras} onToggle={(e) => setShowExtras(e.currentTarget.open)}>
+            <summary>{canChangePrices ? 'Discount, shipping, note' : 'Shipping, note'}</summary>
+            <div className="grid two">
+              {canChangePrices && (
+                <div className="field">
+                  <label className="label" htmlFor="discount">Discount on bill</label>
+                  <div className="joined">
+                    <NumberInput id="discount" value={bill.discount.value} onChange={(value) => patch({ discount: { ...bill.discount, value: bill.discount.type === 'percent' ? Math.min(value, 100) : value } })} />
+                    <select aria-label="Discount type" value={bill.discount.type} onChange={(e) => patch({ discount: { type: e.target.value, value: 0 } })}>
+                      <option value="percent">%</option>
+                      <option value="amount">{settings.currency}</option>
+                    </select>
+                  </div>
+                </div>
+              )}
+              <Field label="Shipping"><NumberInput value={bill.shipping} onChange={(shipping) => patch({ shipping })} /></Field>
+            </div>
+            <Field label="Note on invoice"><input value={bill.note} maxLength={500} onChange={(e) => patch({ note: e.target.value })} /></Field>
+          </details>
+          <dl className="sums">
+            <div><dt>Subtotal</dt><dd>{money(totals.subtotal)}</dd></div>
+            {totals.discount > 0 && <div><dt>Discount</dt><dd>−{money(totals.discount)}</dd></div>}
+            {totals.taxLines.map((t) => (
+              <div key={t.rate}><dt>{settings.taxInclusive && 'Includes '}{settings.taxLabel} {t.rate}%</dt><dd>{money(t.tax)}</dd></div>
+            ))}
+            {totals.shipping > 0 && <div><dt>Shipping</dt><dd>{money(totals.shipping)}</dd></div>}
+          </dl>
+          <div className="checkout">
+            <div className="tag total"><span>Total</span><Price value={totals.total} format={format} /></div>
+            <button className="primary big" disabled={!canPay} onClick={() => setDialog('pay')}>Take payment <kbd>F9</kbd></button>
+          </div>
+        </div>
+      </section>
+      {lines.length > 0 && <a className="bill-jump" href="#bill"><span>{itemCount}</span><Price value={totals.total} format={format} /></a>}
 
       {dialog === 'camera' && (
         <CameraScanner keepOpen onClose={() => setDialog(null)} onScan={(code) => {
@@ -373,7 +403,7 @@ function OneOff({ name, onAdd, onClose }) {
 }
 
 function PayDialog({ total, customer, onPay, onClose }) {
-  const { settings, company, money, fail } = useApp();
+  const { settings, company, format, money, fail } = useApp();
   const [method, setMethod] = useState(settings.paymentMethods[0]);
   const [amount, setAmount] = useState(total);
   const [run, busy] = useAction(fail);
@@ -384,7 +414,7 @@ function PayDialog({ total, customer, onPay, onClose }) {
   return (
     <Modal title="Take payment" onClose={onClose}>
       <form onSubmit={(e) => { e.preventDefault(); run(() => onPay(amount > 0 ? { method, amount } : null)); }}>
-        <p className="pay-total"><span>To pay</span><b>{money(total)}</b></p>
+        <div className="tag"><span>To pay</span><Price value={total} format={format} /></div>
         <fieldset className="choices">
           <legend className="label">Paid by</legend>
           {settings.paymentMethods.map((m) => (
@@ -408,13 +438,13 @@ function PayDialog({ total, customer, onPay, onClose }) {
 }
 
 function DoneDialog({ invoice, onClose }) {
-  const { company, settings, money, fail } = useApp();
+  const { company, settings, format, fail } = useApp();
   const [run, busy] = useAction(fail);
   const change = round(invoice.tendered - invoice.paid, invoice.decimals);
+  const owed = round(invoice.total - invoice.paid, invoice.decimals);
   return (
     <Modal title={`${settings.invoiceTitle} ${invoice.number} saved`} onClose={onClose}>
-      <p className="pay-total"><span>{change > 0 ? 'Change to give' : invoice.paid < invoice.total ? 'Balance due' : 'Paid'}</span>
-        <b>{money(change > 0 ? change : invoice.paid < invoice.total ? round(invoice.total - invoice.paid, invoice.decimals) : invoice.total)}</b></p>
+      <div className="tag"><span>{change > 0 ? 'Change to give' : owed > 0 ? 'Balance due' : 'Paid'}</span><Price value={change > 0 ? change : owed > 0 ? owed : invoice.total} format={format} /></div>
       <div className="actions spread">
         <Link to={`/invoices/${invoice.id}`}>Open invoice</Link>
         <button disabled={busy} onClick={() => run(() => downloadInvoice(invoice, company))}>Download PDF</button>

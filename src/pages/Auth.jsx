@@ -31,9 +31,9 @@ export default function Auth() {
 
   return (
     <main className="auth">
+      <p className="wordmark" aria-hidden="true">Billfold</p>
       <form className="sheet" onSubmit={submit}>
-        <p className="wordmark">Billfold</p>
-        <h1>{isNew ? 'Open a new account book' : 'Sign in'}</h1>
+        <h1>{isNew ? 'Set up your company' : 'Sign in'}</h1>
         {isNew && (
           <>
             <Field label="Company name"><input {...bind('company')} autoComplete="organization" maxLength={120} /></Field>

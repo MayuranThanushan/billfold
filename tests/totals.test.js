@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { computeTotals, currencyDecimals, round } from '../shared/totals.js';
+import { computeTotals, currencyDecimals, grossPerLine, returnValue, round } from '../shared/totals.js';
 
 const line = (qty, unitPrice, extra = {}) => ({ qty, unitPrice, taxRate: 18, ...extra });
 
@@ -38,5 +38,19 @@ describe('computeTotals', () => {
   test('rounds halves the way people expect', () => {
     expect(round(1.005)).toBe(1.01);
     expect(['LKR', 'JPY', 'KWD'].map(currencyDecimals)).toEqual([2, 0, 3]);
+  });
+});
+
+describe('returns', () => {
+  test('line values add up to the goods total', () => {
+    const items = [{ revenue: 33.33, taxRate: 18 }, { revenue: 33.33, taxRate: 18 }, { revenue: 33.34, taxRate: 0 }];
+    const parts = grossPerLine(items, 112.0);
+    expect(round(parts.reduce((a, b) => a + b, 0))).toBe(112);
+    expect(grossPerLine([{ revenue: 0, taxRate: 18 }], 0)).toEqual([0]);
+  });
+  test('returning one at a time equals returning all at once', () => {
+    const one = [0, 1, 2].map((before) => returnValue(10, 3, before, 1));
+    expect(one).toEqual([3.33, 3.34, 3.33]);
+    expect(returnValue(10, 3, 0, 3)).toBe(10);
   });
 });

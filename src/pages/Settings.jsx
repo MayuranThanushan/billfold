@@ -2,9 +2,10 @@ import { useEffect, useState } from 'react';
 import { Check, Field, Modal, NumberInput, useAction } from '../components/ui.jsx';
 import { useApp } from '../context.jsx';
 import { api } from '../lib/api.js';
-import { money } from '../lib/format.js';
+import { download } from '../lib/csv.js';
+import { dayKey, money } from '../lib/format.js';
 
-const ACCENTS = [['#1f5b43', 'Ledger green'], ['#1f4e79', 'Ink blue'], ['#8c2f39', 'Wax red'], ['#6b4226', 'Leather'], ['#4a3b76', 'Violet'], ['#2b2b2b', 'Black']];
+const ACCENTS = [['#ffd21e', 'Tag yellow'], ['#ff6a3d', 'Tomato'], ['#5fd3a5', 'Mint'], ['#7cc4ff', 'Sky'], ['#1f3fd6', 'Cobalt'], ['#14181f', 'Black']];
 const PAPERS = [['a4', 'A4'], ['a5', 'A5'], ['letter', 'US Letter'], ['80mm', 'Receipt roll, 80 mm'], ['58mm', 'Receipt roll, 58 mm']];
 const LOCALES = ['en-LK', 'si-LK', 'ta-LK', 'en-IN', 'en-US', 'en-GB', 'de-DE', 'fr-FR', 'es-ES', 'pt-BR', 'ja-JP'];
 const currencies = Intl.supportedValuesOf('currency');
@@ -72,9 +73,10 @@ export default function Settings() {
   return (
     <div className="settings">
       <form className="sheet" onSubmit={save}>
-        <h1>Settings</h1>
+        <div className="head"><h1>Settings</h1></div>
         <fieldset>
           <legend>Company</legend>
+          <div className="fields">
           <Field label="Company name"><input {...bind('name')} required maxLength={120} /></Field>
           <Field label="Address"><textarea {...bind('address')} rows={3} maxLength={400} /></Field>
           <div className="grid two">
@@ -88,10 +90,12 @@ export default function Settings() {
             <label className="button">{form.logo ? 'Change logo' : 'Add logo'}<input type="file" className="sr" accept="image/png,image/jpeg" onChange={pickLogo} /></label>
             {form.logo && <button type="button" onClick={() => set('logo')('')}>Remove</button>}
           </div>
+          </div>
         </fieldset>
 
         <fieldset>
           <legend>Money and region</legend>
+          <div className="fields">
           <div className="grid two">
             <Field label="Currency" hint="Past invoices keep the currency they were made in">
               <select {...bind('currency')}>{options(currencies, form.currency).map((c) => <option key={c} value={c}>{c}, {nameOf('currency', c)}</option>)}</select>
@@ -102,19 +106,23 @@ export default function Settings() {
             <Field label="Time zone"><select {...bind('timezone')}>{options(timezones, form.timezone).map((t) => <option key={t}>{t}</option>)}</select></Field>
           </div>
           {form.currency !== company.settings.currency && <p className="notice">Prices are not converted. A product priced 100 {company.settings.currency} becomes 100 {form.currency}, and reports will cover {form.currency} invoices only.</p>}
+          </div>
         </fieldset>
 
         <fieldset>
           <legend>Tax</legend>
+          <div className="fields">
           <div className="grid two">
             <Field label="Tax name" hint="VAT, GST, Sales tax…"><input {...bind('taxLabel')} maxLength={20} /></Field>
             <Field label="Default rate %" hint="Each product can have its own"><NumberInput {...num('taxRate')} max={100} /></Field>
           </div>
           <Check label="Prices already include tax" checked={form.taxInclusive} onChange={set('taxInclusive')} />
+          </div>
         </fieldset>
 
         <fieldset>
           <legend>Invoice</legend>
+          <div className="fields">
           <div className="grid three">
             <Field label="Title"><input {...bind('invoiceTitle')} required maxLength={40} /></Field>
             <Field label="Paper"><select {...bind('paper')}>{PAPERS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Field>
@@ -127,25 +135,31 @@ export default function Settings() {
           <Field label="Terms"><textarea {...bind('terms')} rows={3} maxLength={1000} /></Field>
           <Check label="Show SKU under each item" checked={form.showSku} onChange={set('showSku')} />
           <Check label="Show who served the customer" checked={form.showCashier} onChange={set('showCashier')} />
+          </div>
         </fieldset>
 
         <fieldset>
           <legend>Selling</legend>
+          <div className="fields">
           <div className="grid two">
             <ListField label="Payment methods" value={form.paymentMethods} onChange={set('paymentMethods')} />
             <ListField label="Units" value={form.units} onChange={set('units')} />
           </div>
           <Check label="Cashiers can change prices, give discounts and add one-off items" checked={form.staffCanDiscount} onChange={set('staffCanDiscount')} />
+          <Check label="Cashiers can take returns and give refunds" checked={form.staffCanRefund} onChange={set('staffCanRefund')} />
           <Check label="Allow selling more than is in stock" checked={form.allowNegativeStock} onChange={set('allowNegativeStock')} />
+          </div>
         </fieldset>
 
         <fieldset>
           <legend>Colour</legend>
+          <div className="fields">
           <div className="swatches">
             {ACCENTS.map(([hex, label]) => (
               <label key={hex} title={label}><input type="radio" name="accent" checked={form.accent === hex} onChange={() => set('accent')(hex)} /><span style={{ background: hex }} /><span className="sr">{label}</span></label>
             ))}
             <Field label="Your own"><input type="color" {...bind('accent')} /></Field>
+          </div>
           </div>
         </fieldset>
         <div className="savebar">
@@ -155,6 +169,7 @@ export default function Settings() {
         </div>
       </form>
       <Staff />
+      <Records />
     </div>
   );
 }
@@ -162,6 +177,22 @@ export default function Settings() {
 const ListField = ({ label, value, onChange }) => (
   <Field label={label} hint="One per line"><textarea rows={5} value={value.join('\n')} onChange={(e) => onChange(e.target.value.split('\n'))} /></Field>
 );
+
+function Records() {
+  const { company, settings, fail } = useApp();
+  const [run, busy] = useAction(fail);
+  const save = () => run(async () => {
+    const data = await api.get('/export');
+    const name = company.name.replace(/[^\p{L}\p{N}]+/gu, '-');
+    download(`${name}-records-${dayKey(new Date(), settings.timezone)}.json`, JSON.stringify(data, null, 2), 'application/json');
+  });
+  return (
+    <section className="sheet">
+      <div className="head"><h2>Your records</h2><button disabled={busy} onClick={save}>Download all records</button></div>
+      <p className="muted">One file with every product, customer, invoice, payment and return. Passwords are not included.</p>
+    </section>
+  );
+}
 
 function Staff() {
   const { user, fail } = useApp();
@@ -183,7 +214,7 @@ function Staff() {
           </li>
         ))}
       </ul>
-      <p className="muted">Cashiers can sell, take payments and manage customers. They cannot see cost prices, reports or settings, change stock, or void invoices.</p>
+      <p className="muted">Cashiers can sell, take payments and manage customers. They cannot see cost prices, reports or settings, change stock, or void invoices. Returns and discounts follow the settings above.</p>
       {editing && <Person person={editing.id ? editing : null} self={editing.id === user.id} onClose={() => setEditing(null)} onSaved={refresh} />}
     </section>
   );

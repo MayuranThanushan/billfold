@@ -68,7 +68,7 @@ export default function SalesChart({ daily }) {
           return (
             <g key={d.day} onMouseEnter={() => setHover(i)} onMouseLeave={() => setHover(null)}>
               <rect x={left + slot * i} y={TOP} width={slot} height={H - TOP - BOTTOM} fill="transparent" />
-              {h > 0 && <path className={hover === i ? 'bar on' : 'bar'} d={`M${x},${y(0)} v${-(h - r)} q0,${-r} ${r},${-r} h${bar - 2 * r} q${r},0 ${r},${r} v${h - r} z`} />}
+              {h > 0 && <path className={hover === null || hover === i ? 'bar' : 'bar dim'} d={`M${x},${y(0)} v${-(h - r)} q0,${-r} ${r},${-r} h${bar - 2 * r} q${r},0 ${r},${r} v${h - r} z`} />}
               {i % every === 0 && <text x={left + slot * (i + 0.5)} y={H - 8} textAnchor="middle">{d.short}</text>}
             </g>
           );

@@ -127,4 +127,34 @@ export const migrations = [
   );
   CREATE INDEX stock_moves_product ON stock_moves (product_id, id DESC)
   `,
+  `
+  ALTER TABLE invoices ADD COLUMN returned numeric NOT NULL DEFAULT 0;
+  CREATE TABLE returns (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    company_id uuid NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    invoice_id uuid NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+    client_key uuid NOT NULL,
+    value numeric NOT NULL,
+    revenue numeric NOT NULL,
+    refund numeric NOT NULL,
+    method text,
+    restocked boolean NOT NULL,
+    note text NOT NULL DEFAULT '',
+    user_id uuid REFERENCES users(id),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (company_id, client_key)
+  );
+  CREATE INDEX returns_invoice ON returns (invoice_id);
+  CREATE INDEX returns_company ON returns (company_id, created_at);
+  CREATE TABLE return_items (
+    return_id uuid NOT NULL REFERENCES returns(id) ON DELETE CASCADE,
+    item_id uuid NOT NULL REFERENCES invoice_items(id) ON DELETE CASCADE,
+    qty numeric NOT NULL,
+    value numeric NOT NULL,
+    revenue numeric NOT NULL,
+    PRIMARY KEY (return_id, item_id)
+  );
+  CREATE INDEX return_items_item ON return_items (item_id);
+  UPDATE companies SET settings = settings || '{"accent": "#ffd21e"}'::jsonb WHERE settings->>'accent' = '#1f5b43'
+  `,
 ];

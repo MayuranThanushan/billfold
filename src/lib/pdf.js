@@ -1,4 +1,4 @@
-import { date, dateTime, money, number, paymentRows, plainMoney } from './format.js';
+import { amountDue, date, dateTime, inkOn, money, number, paymentRows, plainMoney } from './format.js';
 
 const PAGES = { a4: [210, 297], a5: [148, 210], letter: [215.9, 279.4] };
 const MM_PER_PT = 25.4 / 72;
@@ -109,9 +109,10 @@ function totalRows(inv, fmt) {
       inv.shipping > 0 && ['Shipping', fmt(inv.shipping)],
     ].filter(Boolean),
     paid: [
-      ...payments.map((p) => [p.method, fmt(p.amount)]),
+      inv.returned > 0 && ['Returned', `-${fmt(inv.returned)}`],
+      ...payments.map((p) => [p.amount < 0 ? `${p.method} refund` : p.method, fmt(p.amount)]),
       change > 0 && ['Change given', fmt(change)],
-      inv.paid < inv.total && ['Balance due', fmt(inv.total - inv.paid)],
+      amountDue(inv) > 0 && ['Balance due', fmt(amountDue(inv))],
     ].filter(Boolean),
   };
 }
@@ -144,16 +145,16 @@ function drawSheet(doc, inv, company) {
   left = w.text(company.name, m, left, { size: base + 5, bold: true, max: half });
   for (const line of companyLines(s)) left = w.text(line, m, left, { size: base, color: MUTED, max: half });
 
-  let r = w.text(s.invoiceTitle, right, m + 6, { size: base + 13, align: 'right', color: accent, bold: true, max: right - m - half });
+  let r = w.text(s.invoiceTitle, right, m + 6, { size: base + 13, align: 'right', bold: true, max: right - m - half });
   const facts = [
     ['Number', inv.number],
     ['Date', dateTime(inv.createdAt, s)],
-    inv.dueAt && inv.paid < inv.total && ['Due', date(inv.dueAt, s)],
+    inv.dueAt && amountDue(inv) > 0 && ['Due', date(inv.dueAt, s)],
     s.showCashier && inv.cashier && ['Served by', inv.cashier],
   ].filter(Boolean);
   for (const [label, value] of facts) r = w.text(`${label}: ${value}`, right, r, { size: base, align: 'right', max: right - m - half });
   y = Math.max(left, r) + 2;
-  w.rule(m, right, y, accent, 0.6);
+  w.rule(m, right, y, INK, 0.6);
   y += 6;
 
   if (inv.customer) {
@@ -217,13 +218,17 @@ function drawSheet(doc, inv, company) {
   };
   y += 1;
   sums.forEach((x) => row(x));
-  w.rule(labelX, right, y - 2.5, INK, 0.3);
-  y += 3;
-  row(['Total', money(inv.total, cfg, 'code')], { size: base + 3, bold: true });
-  // Double underline: the bookkeeper's mark for a final figure.
-  w.rule(labelX, right, y - 3, INK, 0.3);
-  w.rule(labelX, right, y - 2.2, INK, 0.3);
-  y += 3;
+  // The total sits on a price tag in the company colour.
+  const tagX = labelX - 9;
+  const tagH = small ? 11 : 13;
+  doc.setFillColor(...accent);
+  doc.lines([[right - tagX - 5, 0], [0, tagH], [-(right - tagX - 5), 0], [-5, -tagH / 2]], tagX + 5, y - 2, [1, 1], 'F', true);
+  doc.setFillColor(255, 255, 255).circle(tagX + 4.4, y - 2 + tagH / 2, 1, 'F');
+  const on = { bold: true, color: rgb(inkOn(s.accent)) };
+  const mid = y - 2 + tagH / 2;
+  w.text('Total', labelX, mid + 1.4, { size: base + 2, ...on });
+  w.text(money(inv.total, cfg, 'code'), right - 3, mid + 1.9, { size: base + 6, align: 'right', ...on });
+  y += tagH + 4;
   paid.forEach((x) => row(x, x[0] === 'Balance due' ? { bold: true } : { color: MUTED }));
 
   for (const [title, body] of [['Note', inv.note], ['Terms', s.terms]]) {

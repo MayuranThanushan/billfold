@@ -7,7 +7,8 @@ import { currencyDecimals } from '../shared/totals.js';
 import { endSession, findSessionUser, hashPassword, startSession, verifyPassword } from './auth.js';
 import { HttpError, errorHandler, notFound } from './http.js';
 import { salesReport } from './reports.js';
-import { createSale, moveStock, recordPayment, voidInvoice } from './sales.js';
+import { exportCompany } from './export.js';
+import { createReturn, createSale, moveStock, readItems, recordPayment, voidInvoice } from './sales.js';
 import * as schema from './schemas.js';
 
 const DIST = fileURLToPath(new URL('../dist', import.meta.url));
@@ -286,7 +287,7 @@ function api(db, { allowSignup, limitLogins }) {
     res.json(
       await q(
         `SELECT c.id, c.name, c.phone, c.email, c.address, c.tax_no AS "taxNo",
-                coalesce(sum(i.total), 0) AS billed, coalesce(sum(i.total - i.paid), 0) AS due, count(i.id) AS invoices
+                coalesce(sum(i.total - i.returned), 0) AS billed, coalesce(sum(i.total - i.returned - i.paid), 0) AS due, count(i.id) AS invoices
            FROM customers c
            LEFT JOIN invoices i ON i.customer_id = c.id AND i.status = 'active'
                 AND i.currency = (SELECT coalesce(settings->>'currency', 'LKR') FROM companies WHERE id = $1)
@@ -324,7 +325,7 @@ function api(db, { allowSignup, limitLogins }) {
   });
 
   // ---- Invoices ----
-  const invoiceFields = `i.id, i.number, i.status, i.customer, i.currency, i.decimals, i.total, i.paid,
+  const invoiceFields = `i.id, i.number, i.status, i.customer, i.currency, i.decimals, i.total, i.returned, i.paid,
     i.due_at AS "dueAt", i.created_at AS "createdAt"`;
 
   r.get('/invoices', async (req, res) => {
@@ -332,8 +333,8 @@ function api(db, { allowSignup, limitLogins }) {
     const params = [req.user.company_id, f.q, f.customerId ?? null];
     const status = {
       all: 'true',
-      paid: "i.status = 'active' AND i.paid >= i.total",
-      due: "i.status = 'active' AND i.paid < i.total",
+      paid: "i.status = 'active' AND i.paid >= i.total - i.returned",
+      due: "i.status = 'active' AND i.paid < i.total - i.returned",
       void: "i.status = 'void'",
     }[f.status];
     const where = `i.company_id = $1 AND ${status}
@@ -359,9 +360,12 @@ function api(db, { allowSignup, limitLogins }) {
       [id, user.company_id],
     );
     if (!invoice) throw notFound('Invoice');
-    invoice.items = await q(
-      `SELECT name, sku, unit, qty, unit_price AS "unitPrice", discount_pct AS "discountPct",
-              tax_rate AS "taxRate", total FROM invoice_items WHERE invoice_id = $1 ORDER BY position`,
+    invoice.items = (await readItems(q, invoice)).map(({ revenue, productId, ...item }) => item);
+    invoice.returns = await q(
+      `SELECT r.id, r.value, r.refund, r.method, r.restocked, r.note, r.created_at AS "createdAt", u.name AS "user",
+              (SELECT json_agg(json_build_object('name', t.name, 'qty', x.qty) ORDER BY t.position)
+                 FROM return_items x JOIN invoice_items t ON t.id = x.item_id WHERE x.return_id = r.id) AS items
+         FROM returns r LEFT JOIN users u ON u.id = r.user_id WHERE r.invoice_id = $1 ORDER BY r.created_at`,
       [id],
     );
     invoice.payments = await q(
@@ -383,6 +387,11 @@ function api(db, { allowSignup, limitLogins }) {
     await tx((q) => recordPayment(q, req.user, req.params.id, body));
     res.status(201).json(await readInvoice(req.user, req.params.id));
   });
+  r.post('/invoices/:id/returns', async (req, res) => {
+    const body = schema.returned.parse(req.body);
+    await tx((q) => createReturn(q, req.user, req.params.id, body));
+    res.status(201).json(await readInvoice(req.user, req.params.id));
+  });
   r.post('/invoices/:id/void', ownerOnly, async (req, res) => {
     await tx((q) => voidInvoice(q, req.user, req.params.id));
     res.json(await readInvoice(req.user, req.params.id));
@@ -390,6 +399,10 @@ function api(db, { allowSignup, limitLogins }) {
 
   r.get('/reports', ownerOnly, async (req, res) => {
     res.json(await salesReport(q, req.user.company_id, schema.range.parse(req.query)));
+  });
+
+  r.get('/export', ownerOnly, async (req, res) => {
+    res.json(await exportCompany(q, req.user.company_id));
   });
 
   r.use(() => {

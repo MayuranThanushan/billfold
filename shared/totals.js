@@ -75,3 +75,27 @@ export function computeTotals({ lines, discount, shipping = 0, taxInclusive = fa
     total: major(total),
   };
 }
+
+// What the customer paid for each line, with tax and every discount counted.
+// goods is the invoice total without shipping; the parts add up to it exactly.
+export function grossPerLine(items, goods, decimals = 2) {
+  const weights = items.map((i) => i.revenue * (1 + i.taxRate / 100));
+  const all = weights.reduce((a, b) => a + b, 0);
+  const target = toMinor(goods, decimals);
+  let running = 0;
+  let given = 0;
+  return weights.map((w) => {
+    running += w;
+    const upTo = all ? Math.round((target * running) / all) : 0;
+    const share = upTo - given;
+    given = upTo;
+    return share / 10 ** decimals;
+  });
+}
+
+// Value of returning `now` more of a line after `before` came back earlier.
+// Working from running totals means several small returns never drift from one big one.
+export function returnValue(lineTotal, qty, before, now, decimals = 2) {
+  const upTo = (n) => toMinor((lineTotal * n) / qty, decimals);
+  return (upTo(before + now) - upTo(before)) / 10 ** decimals;
+}

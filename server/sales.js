@@ -1,4 +1,4 @@
-import { computeTotals, currencyDecimals, round } from '../shared/totals.js';
+import { computeTotals, currencyDecimals, grossPerLine, returnValue, round } from '../shared/totals.js';
 import { HttpError, notFound } from './http.js';
 import { settings as settingsSchema } from './schemas.js';
 
@@ -28,11 +28,17 @@ export async function createSale(q, user, input) {
   const settings = settingsSchema.parse(company.settings);
 
   // A retry after a dropped connection must not bill the customer twice.
-  const [existing] = await q('SELECT id FROM invoices WHERE company_id = $1 AND client_key = $2', [
+  const [existing] = await q('SELECT id, number, total FROM invoices WHERE company_id = $1 AND client_key = $2', [
     company.id,
     input.clientKey,
   ]);
-  if (existing) return existing.id;
+  if (existing) {
+    // The first try did save, but the bill was edited before trying again.
+    if (existing.total !== input.expectedTotal) {
+      throw new HttpError(409, `This bill was already saved as ${existing.number}. Clear it and start a new one for the changes`);
+    }
+    return existing.id;
+  }
 
   const ids = [...new Set(input.items.map((i) => i.productId).filter(Boolean))];
   const products = new Map(
@@ -165,7 +171,7 @@ async function lockInvoice(q, user, id) {
 
 export async function recordPayment(q, user, id, { method, amount }) {
   const invoice = await lockInvoice(q, user, id);
-  const due = round(invoice.total - invoice.paid, invoice.decimals);
+  const due = round(invoice.total - invoice.returned - invoice.paid, invoice.decimals);
   const value = round(amount, invoice.decimals);
   if (value <= 0) throw new HttpError(400, 'Enter an amount');
   if (value > due) throw new HttpError(400, 'That is more than the balance due');
@@ -175,7 +181,10 @@ export async function recordPayment(q, user, id, { method, amount }) {
 
 export async function voidInvoice(q, user, id) {
   await lockCompany(q, user.company_id);
-  const { number } = await lockInvoice(q, user, id);
+  const { number, returned } = await lockInvoice(q, user, id);
+  if (returned > 0) {
+    throw new HttpError(409, 'Items have already been returned. Return the rest instead of voiding');
+  }
   await q("UPDATE invoices SET status = 'void' WHERE id = $1", [id]);
   // Reverse what was actually taken, whatever the product settings are now.
   const moves = await q(
@@ -184,5 +193,76 @@ export async function voidInvoice(q, user, id) {
   );
   for (const m of moves) {
     await moveStock(q, { user, productId: m.product_id, delta: m.qty, reason: 'void', note: number, invoiceId: id });
+  }
+}
+
+export const readItems = async (q, invoice) => {
+  const items = await q(
+    `SELECT t.id, t.product_id AS "productId", t.name, t.sku, t.unit, t.qty, t.unit_price AS "unitPrice",
+            t.discount_pct AS "discountPct", t.tax_rate AS "taxRate", t.total, t.revenue,
+            coalesce((SELECT sum(r.qty) FROM return_items r WHERE r.item_id = t.id), 0) AS "returnedQty"
+       FROM invoice_items t WHERE t.invoice_id = $1 ORDER BY t.position`,
+    [invoice.id],
+  );
+  const gross = grossPerLine(items, round(invoice.total - invoice.shipping, invoice.decimals), invoice.decimals);
+  return items.map((item, i) => ({ ...item, gross: gross[i] }));
+};
+
+export async function createReturn(q, user, id, input) {
+  const company = await lockCompany(q, user.company_id);
+  const { staffCanRefund } = settingsSchema.parse(company.settings);
+  if (user.role !== 'owner' && !staffCanRefund) throw new HttpError(403, 'Only an owner can take returns');
+
+  const [existing] = await q('SELECT id FROM returns WHERE company_id = $1 AND client_key = $2', [
+    company.id,
+    input.clientKey,
+  ]);
+  if (existing) return;
+
+  const invoice = await lockInvoice(q, user, id);
+  const { decimals } = invoice;
+  const items = new Map((await readItems(q, invoice)).map((i) => [i.id, i]));
+  const lines = input.items.map(({ itemId, qty }) => {
+    const item = items.get(itemId);
+    if (!item) throw notFound('Item');
+    const left = round(item.qty - item.returnedQty, 6);
+    if (qty > left) throw new HttpError(409, `Only ${left} of ${item.name} can still be returned`);
+    const valueOf = (total) => returnValue(total, item.qty, item.returnedQty, qty, decimals);
+    return { item, qty, value: valueOf(item.gross), revenue: valueOf(item.revenue) };
+  });
+  const sum = (key) => round(lines.reduce((a, l) => a + l[key], 0), decimals);
+  const value = sum('value');
+
+  // A return first clears what the customer still owes; only the rest is money back.
+  const due = round(invoice.total - invoice.returned - invoice.paid, decimals);
+  const refund = Math.max(0, round(value - due, decimals));
+
+  const [{ id: returnId }] = await q(
+    `INSERT INTO returns (company_id, invoice_id, client_key, value, revenue, refund, method, restocked, note, user_id)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
+    [company.id, id, input.clientKey, value, sum('revenue'), refund, refund > 0 ? input.method : null, input.restock, input.note, user.id],
+  );
+  for (const { item, qty, value: lineValue, revenue } of lines) {
+    await q('INSERT INTO return_items (return_id, item_id, qty, value, revenue) VALUES ($1,$2,$3,$4,$5)', [
+      returnId, item.id, qty, lineValue, revenue,
+    ]);
+  }
+  if (refund > 0) await addPayment(q, user, id, input.method, -refund);
+  await q(
+    'UPDATE invoices SET returned = returned + $2, paid = paid - $3, tendered = tendered - $3 WHERE id = $1',
+    [id, value, refund],
+  );
+  if (!input.restock) return;
+
+  // Put back only products whose stock this sale actually reduced.
+  const counted = new Set(
+    (await q("SELECT DISTINCT product_id FROM stock_moves WHERE invoice_id = $1 AND reason = 'sale'", [id])).map(
+      (m) => m.product_id,
+    ),
+  );
+  for (const { item, qty } of lines) {
+    if (counted.has(item.productId)) {
+      await moveStock(q, { user, productId: item.productId, delta: qty, reason: 'return', note: invoice.number, invoiceId: id });
+    }
   }
 }

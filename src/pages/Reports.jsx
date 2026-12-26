@@ -1,14 +1,14 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import SalesChart from '../components/SalesChart.jsx';
-import { Empty } from '../components/ui.jsx';
+import { Empty, Price } from '../components/ui.jsx';
 import { useApp } from '../context.jsx';
 import { api } from '../lib/api.js';
 import { download, toCsv } from '../lib/csv.js';
 import { dayKey, number, shiftDay } from '../lib/format.js';
 
 export default function Reports() {
-  const { settings, money } = useApp();
+  const { settings, format, money } = useApp();
   const today = dayKey(new Date(), settings.timezone);
   const presets = [
     ['Today', today, today],
@@ -56,13 +56,14 @@ export default function Reports() {
       {data && (
         <>
           <dl className="stats">
-            <div className="lead"><dt>Sales</dt><dd>{money(s.sales)}</dd><small>{s.count} {s.count === 1 ? 'invoice' : 'invoices'}</small></div>
+            <div className="lead"><dt>Sales</dt><dd><Price value={s.sales} format={format} /></dd><small>{s.count} {s.count === 1 ? 'invoice' : 'invoices'}{s.returns > 0 && `, after ${money(s.returns)} returned`}</small></div>
             <div><dt>Gross profit</dt><dd>{money(s.profit)}</dd><small>Before {settings.taxLabel} and shipping</small></div>
             <div><dt>{settings.taxLabel} collected</dt><dd>{money(s.tax)}</dd></div>
             <div><dt>Still owed</dt><dd>{money(s.due)}</dd><Link to="/invoices?status=due">See invoices</Link></div>
             <div><dt>Stock at cost</dt><dd>{money(data.stock.value)}</dd><small>{data.stock.low} low on stock</small></div>
           </dl>
           <h2>Sales over time</h2>
+          {s.returns > 0 && <p className="muted">The chart and best sellers show sales before returns.</p>}
           {s.count ? <SalesChart daily={data.daily} /> : <Empty title="No sales in this period"><p>Choose a different period.</p></Empty>}
           <div className="grid split">
             <div>

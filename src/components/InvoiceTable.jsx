@@ -1,6 +1,6 @@
 import { useNavigate, Link } from 'react-router-dom';
 import { useApp } from '../context.jsx';
-import { dateTime, invoiceState, money } from '../lib/format.js';
+import { amountDue, dateTime, invoiceState, money } from '../lib/format.js';
 import { Badge } from './ui.jsx';
 
 export default function InvoiceTable({ rows }) {
@@ -16,11 +16,11 @@ export default function InvoiceTable({ rows }) {
             return (
               <tr key={i.id} onClick={() => navigate(`/invoices/${i.id}`)}>
                 <td><Link to={`/invoices/${i.id}`} onClick={(e) => e.stopPropagation()}>{i.number}</Link></td>
-                <td>{dateTime(i.createdAt, settings)}</td>
+                <td className="when">{dateTime(i.createdAt, settings)}</td>
                 <td>{i.customer?.name ?? <span className="muted">Walk-in</span>}</td>
                 <td><Badge state={invoiceState(i)} /></td>
-                <td className="num">{fmt(i.total)}</td>
-                <td className="num">{i.status === 'active' && i.paid < i.total ? fmt(i.total - i.paid) : ''}</td>
+                <td className="num">{fmt(i.total - i.returned)}</td>
+                <td className="num">{i.status === 'active' && amountDue(i) > 0 ? fmt(amountDue(i)) : ''}</td>
               </tr>
             );
           })}

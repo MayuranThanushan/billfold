@@ -31,7 +31,7 @@ function Shell() {
       </main>
     );
   }
-  if (session === undefined) return <main className="splash"><p>Opening your books…</p></main>;
+  if (session === undefined) return <main className="splash"><p>Loading…</p></main>;
   if (!session) return <Auth />;
 
   const tabs = [
@@ -45,19 +45,19 @@ function Shell() {
 
   return (
     <div className="app">
-      <header className="topbar">
+      <header className="rail">
         <strong className="brand">{company.name}</strong>
+        <nav aria-label="Main">
+          {tabs.map(([to, label]) => (
+            <NavLink key={to} to={to} end={to === '/'}>{label}</NavLink>
+          ))}
+        </nav>
         <div className="account">
           <span>{user.name}</span>
-          <button className="link" onClick={() => setChangingPassword(true)}>Password</button>
+          <button className="link" onClick={() => setChangingPassword(true)}>Change password</button>
           <button className="link" onClick={() => logout().catch((e) => fail(e.message))}>Sign out</button>
         </div>
       </header>
-      <nav className="tabs" aria-label="Main">
-        {tabs.map(([to, label]) => (
-          <NavLink key={to} to={to} end={to === '/'}>{label}</NavLink>
-        ))}
-      </nav>
       <main className="page">
         <Routes>
           <Route path="/" element={<Sell key={user.id} />} />

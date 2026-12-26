@@ -33,7 +33,7 @@ export const settings = z.object({
     .max(700_000, 'Logo is too large')
     .regex(/^(data:image\/(png|jpeg);base64,[A-Za-z0-9+/=]+)?$/, 'Logo must be a PNG or JPEG')
     .default(''),
-  accent: z.string().regex(/^#[0-9a-f]{6}$/i).default('#1f5b43'),
+  accent: z.string().regex(/^#[0-9a-f]{6}$/i).default('#ffd21e'),
   currency: z
     .string()
     .regex(/^[A-Z]{3}$/, 'Use a 3-letter currency code')
@@ -61,6 +61,7 @@ export const settings = z.object({
   dueDays: z.number().int().min(0).max(365).default(30),
   allowNegativeStock: z.boolean().default(false),
   staffCanDiscount: z.boolean().default(true),
+  staffCanRefund: z.boolean().default(false),
 });
 
 export const settingsUpdate = z.object({
@@ -137,6 +138,17 @@ export const sale = z.object({
   // What the screen showed. Guards against charging a different amount.
   expectedTotal: money,
   note: text(500).default(''),
+});
+export const returned = z.object({
+  clientKey: z.uuid(),
+  items: z
+    .array(z.object({ itemId: z.uuid(), qty: z.number().positive().max(1e9) }))
+    .min(1, 'Choose at least one item to return')
+    .max(500)
+    .refine((v) => new Set(v.map((i) => i.itemId)).size === v.length, 'Each item can be listed once'),
+  method,
+  restock: z.boolean(),
+  note: text(200).default(''),
 });
 export const payment = z.object({ method, amount: money.positive('Enter an amount') });
 
